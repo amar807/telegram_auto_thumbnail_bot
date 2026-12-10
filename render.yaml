@@ -1,0 +1,25 @@
+services:
+  - type: worker
+    name: telegram-auto-thumbnail-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: SOURCE_CHANNEL_ID
+        sync: false
+      - key: DESTINATION_CHANNEL_ID
+        sync: false
+      - key: DIRECT_SEARCH_URL
+        sync: false
+      - key: GROUP_URL
+        sync: false
+      - key: MAIN_CHANNEL_URL
+        sync: false
+      - key: DB_PATH
+        value: /var/data/seen_posts.db
+    disk:
+      name: bot-data
+      mountPath: /var/data
+      sizeGB: 1
