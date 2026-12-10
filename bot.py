@@ -5,12 +5,13 @@ import sqlite3
 import hashlib
 import logging
 import unicodedata
+import asyncio
 from html import escape
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
-from telegram.ext import Application, MessageHandler, ContextTypes, filters  # ← ChannelPostHandler hata diya
+from telegram.ext import Application, MessageHandler, ContextTypes, filters
 
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -65,6 +66,7 @@ def normalized_caption(caption: str) -> str:
 
 def caption_hash(caption: str, message_id: int) -> str:
     normalized = normalized_caption(caption)
+    # If a post has no caption, deduplicate by Telegram message ID instead.
     key = normalized if normalized else f"empty-caption-message-{message_id}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
@@ -74,10 +76,12 @@ def clean_title(caption: str) -> str:
     text = FILENAME_LABEL_RE.sub("", text)
     text = text.splitlines()[0].strip() if text else ""
 
+    # Remove common file extensions and filename separators.
     text = re.sub(r"\.(mkv|mp4|avi|mov|wmv)$", "", text, flags=re.I)
     text = text.replace("_", " ")
     text = re.sub(r"\s+", " ", text).strip(" .-_")
 
+    # A year usually marks the end of the movie title
     year_match = YEAR_RE.search(text)
     if year_match:
         before_year = text[:year_match.start()].strip(" .-_")
@@ -96,6 +100,7 @@ def clean_title(caption: str) -> str:
         if cut_positions:
             text = text[:min(cut_positions)].strip(" .-_")
 
+    # Tidy residual punctuation while preserving the title's words.
     text = re.sub(r"[\[\](){}]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip(" .-_")
     return text or "New Video"
@@ -167,6 +172,7 @@ def make_thumbnail(raw_bytes: bytes, title: str, quality: str) -> io.BytesIO:
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw_overlay = ImageDraw.Draw(overlay)
 
+    # Semi-transparent dark strip at the bottom for readable text.
     for y in range(height - band_height, height):
         alpha = int(205 * ((y - (height - band_height)) / max(1, band_height)) ** 0.55)
         draw_overlay.line((0, y, width, y), fill=(0, 0, 0, alpha))
@@ -269,6 +275,7 @@ async def handle_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 def main():
+    # Validate URLs early so a typo is caught when the service starts.
     for name, value in [
         ("DIRECT_SEARCH_URL", DIRECT_SEARCH_URL),
         ("GROUP_URL", GROUP_URL),
@@ -279,7 +286,7 @@ def main():
 
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # ✅ Fixed: MessageHandler + UpdateType.CHANNEL_POST
+    # Fixed: MessageHandler + UpdateType.CHANNEL_POST (ChannelPostHandler nahi hota)
     channel_filter = (
         filters.UpdateType.CHANNEL_POST
         & filters.ChatType.CHANNEL
@@ -289,6 +296,14 @@ def main():
 
     log.info("Bot is running. Source=%s Destination=%s",
              SOURCE_CHANNEL_ID, DESTINATION_CHANNEL_ID)
+
+    # Fixed: Python 3.14 event loop compatibility
+    try:
+        asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
     app.run_polling(allowed_updates=["channel_post"])
 
 
