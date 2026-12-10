@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
-from telegram.ext import Application, ChannelPostHandler, ContextTypes, filters
+from telegram.ext import Application, MessageHandler, ContextTypes, filters  # ← ChannelPostHandler hata diya
 
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -42,6 +42,7 @@ QUALITY_WORDS = (
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 FILENAME_LABEL_RE = re.compile(r"^\s*(?:filename|file\s*name)\s*:\s*", re.I)
 
+
 def db_connect():
     con = sqlite3.connect(DB_PATH)
     con.execute("""
@@ -55,31 +56,28 @@ def db_connect():
     con.commit()
     return con
 
+
 def normalized_caption(caption: str) -> str:
     value = unicodedata.normalize("NFKC", caption or "")
     value = value.replace("\u200b", "").replace("\ufeff", "")
     return " ".join(value.casefold().split())
 
+
 def caption_hash(caption: str, message_id: int) -> str:
     normalized = normalized_caption(caption)
-    # If a post has no caption, deduplicate by Telegram message ID instead.
     key = normalized if normalized else f"empty-caption-message-{message_id}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
 
 def clean_title(caption: str) -> str:
     text = unicodedata.normalize("NFKC", caption or "").strip()
     text = FILENAME_LABEL_RE.sub("", text)
     text = text.splitlines()[0].strip() if text else ""
 
-    # Remove common file extensions and filename separators.
     text = re.sub(r"\.(mkv|mp4|avi|mov|wmv)$", "", text, flags=re.I)
     text = text.replace("_", " ")
     text = re.sub(r"\s+", " ", text).strip(" .-_")
 
-    # A year usually marks the end of the movie title:
-    # "Bouma_2026_480p..." -> "Bouma"
-    # "The Extraordinary Adventures of Adèle Blanc Sec 2010 720p..." ->
-    # "The Extraordinary Adventures of Adèle Blanc Sec"
     year_match = YEAR_RE.search(text)
     if year_match:
         before_year = text[:year_match.start()].strip(" .-_")
@@ -87,8 +85,6 @@ def clean_title(caption: str) -> str:
             text = before_year
         else:
             text = text[year_match.end():].strip(" .-_")
-
-    # If there is no year, cut at the first recognizable technical tag.
     else:
         lowered = text.casefold()
         cut_positions = []
@@ -100,10 +96,10 @@ def clean_title(caption: str) -> str:
         if cut_positions:
             text = text[:min(cut_positions)].strip(" .-_")
 
-    # Tidy residual punctuation while preserving the title's words.
     text = re.sub(r"[\[\](){}]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip(" .-_")
     return text or "New Video"
+
 
 def extract_quality(caption: str) -> str:
     text = unicodedata.normalize("NFKC", caption or "").replace("_", " ")
@@ -124,6 +120,7 @@ def extract_quality(caption: str) -> str:
                 found.append(value)
     return " • ".join(found[:4])
 
+
 def load_font(size: int, bold: bool = True):
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold
@@ -135,6 +132,7 @@ def load_font(size: int, bold: bool = True):
         if Path(path).exists():
             return ImageFont.truetype(path, size=size)
     return ImageFont.load_default()
+
 
 def wrap_title(draw, title, font, max_width, max_lines=2):
     words = title.split()
@@ -159,6 +157,7 @@ def wrap_title(draw, title, font, max_width, max_lines=2):
         lines[-1] = (last + "…") if last else "…"
     return lines
 
+
 def make_thumbnail(raw_bytes: bytes, title: str, quality: str) -> io.BytesIO:
     image = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     image.thumbnail((1280, 720), Image.Resampling.LANCZOS)
@@ -168,7 +167,6 @@ def make_thumbnail(raw_bytes: bytes, title: str, quality: str) -> io.BytesIO:
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw_overlay = ImageDraw.Draw(overlay)
 
-    # Semi-transparent dark strip at the bottom for readable text.
     for y in range(height - band_height, height):
         alpha = int(205 * ((y - (height - band_height)) / max(1, band_height)) ** 0.55)
         draw_overlay.line((0, y, width, y), fill=(0, 0, 0, alpha))
@@ -200,6 +198,7 @@ def make_thumbnail(raw_bytes: bytes, title: str, quality: str) -> io.BytesIO:
     output.seek(0)
     return output
 
+
 def get_media_thumbnail(message):
     media = message.video or message.document
     if not media:
@@ -208,6 +207,7 @@ def get_media_thumbnail(message):
     if message.document and (not mime or not mime.startswith("video/")):
         return None
     return getattr(media, "thumbnail", None) or getattr(media, "thumb", None)
+
 
 async def handle_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.channel_post
@@ -267,8 +267,8 @@ async def handle_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE
     finally:
         con.close()
 
+
 def main():
-    # Validate URLs early so a typo is caught when the service starts.
     for name, value in [
         ("DIRECT_SEARCH_URL", DIRECT_SEARCH_URL),
         ("GROUP_URL", GROUP_URL),
@@ -278,11 +278,19 @@ def main():
             raise ValueError(f"{name} must be a valid Telegram or HTTPS URL")
 
     app = Application.builder().token(BOT_TOKEN).build()
-    channel_filter = filters.ChatType.CHANNEL & (filters.VIDEO | filters.Document.ALL)
-    app.add_handler(ChannelPostHandler(handle_channel_post, channel_filter))
+
+    # ✅ Fixed: MessageHandler + UpdateType.CHANNEL_POST
+    channel_filter = (
+        filters.UpdateType.CHANNEL_POST
+        & filters.ChatType.CHANNEL
+        & (filters.VIDEO | filters.Document.ALL)
+    )
+    app.add_handler(MessageHandler(channel_filter, handle_channel_post))
+
     log.info("Bot is running. Source=%s Destination=%s",
              SOURCE_CHANNEL_ID, DESTINATION_CHANNEL_ID)
     app.run_polling(allowed_updates=["channel_post"])
+
 
 if __name__ == "__main__":
     main()
